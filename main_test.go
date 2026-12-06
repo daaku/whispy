@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/binary"
 	"math"
 	"os"
@@ -9,7 +10,6 @@ import (
 	"testing"
 
 	"github.com/daaku/whispy/audio"
-	"github.com/joshuarubin/go-sway"
 )
 
 func TestEventOf(t *testing.T) {
@@ -201,29 +201,47 @@ func TestKeepAudio(t *testing.T) {
 	}
 }
 
-// TestPasteMode checks the browsers get the text pasted, and that a focused
-// node without an app id is typed into rather than taking the daemon down: an
-// empty workspace is the focused node when it holds no window, and XWayland
-// windows have no app id at all.
 func TestPasteMode(t *testing.T) {
-	id := func(s string) *string { return &s }
 	cases := []struct {
-		name string
-		node *sway.Node
-		want bool
+		class string
+		want  bool
 	}{
-		{"nothing focused", nil, false},
-		{"empty workspace", &sway.Node{Type: sway.NodeWorkspace, Focused: true}, false},
-		{"xwayland window", &sway.Node{Type: sway.NodeCon, Name: "xterm"}, false},
-		{"terminal", &sway.Node{AppID: id("foot")}, false},
-		{"firefox", &sway.Node{AppID: id("firefox")}, true},
-		{"chromium", &sway.Node{AppID: id("chromium-browser")}, true},
-		{"brave", &sway.Node{AppID: id("brave-browser")}, true},
+		{"", false},
+		{"foot", false},
+		{"firefox", true},
+		{"chromium-browser", true},
+		{"brave-browser", true},
+	}
+	for _, c := range cases {
+		if got := pasteMode(c.class); got != c.want {
+			t.Errorf("pasteMode(%q) = %v, want %v", c.class, got, c.want)
+		}
+	}
+}
+
+func TestHyprlandFocusedWindow(t *testing.T) {
+	dir := t.TempDir()
+	cmd := filepath.Join(dir, "hyprctl")
+	if err := os.WriteFile(cmd, []byte("#!/bin/sh\n[ \"$*\" = '-j activewindow' ] || exit 1\nprintf '%s' \"$TEST_HYPRCTL_OUTPUT\"\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+	cases := []struct {
+		name    string
+		output  string
+		want    windowInfo
+		wantErr bool
+	}{
+		{"browser", `{"class":"firefox","title":"WhatsApp"}`, windowInfo{Class: "firefox", Title: "WhatsApp"}, false},
+		{"nothing focused", `{}`, windowInfo{}, false},
+		{"invalid JSON", `{"class":`, windowInfo{}, true},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			if got := pasteMode(c.node); got != c.want {
-				t.Errorf("pasteMode = %v, want %v", got, c.want)
+			t.Setenv("TEST_HYPRCTL_OUTPUT", c.output)
+			got, err := hyprlandFocusedWindow(context.Background())
+			if got != c.want || (err != nil) != c.wantErr {
+				t.Errorf("hyprlandFocusedWindow() = (%+v, %v), want (%+v, error: %v)", got, err, c.want, c.wantErr)
 			}
 		})
 	}

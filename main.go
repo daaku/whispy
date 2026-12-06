@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/csv"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -289,9 +290,15 @@ func run(ctx context.Context) error {
 	sigs := make(chan os.Signal, 10)
 	signal.Notify(sigs, syscall.SIGUSR1, syscall.SIGUSR2)
 
-	swayClient, err := sway.New(ctx)
-	if err != nil {
-		return serr.Wrap(err)
+	focusedWindow := hyprlandFocusedWindow
+	if os.Getenv("HYPRLAND_INSTANCE_SIGNATURE") == "" || os.Getenv("SWAYSOCK") != "" {
+		swayClient, err := sway.New(ctx)
+		if err != nil {
+			return serr.Wrap(err)
+		}
+		focusedWindow = func(ctx context.Context) (windowInfo, error) {
+			return swayFocusedWindow(ctx, swayClient)
+		}
 	}
 
 	keptAudio := ""
@@ -511,7 +518,7 @@ func run(ctx context.Context) error {
 			if *printText && action.Program != "" {
 				println(action.String())
 			}
-		} else if err := typeText(ctx, swayClient, text); err != nil {
+		} else if err := typeText(ctx, focusedWindow, text); err != nil {
 			fmt.Fprintf(os.Stderr, "whispy: %v\n", err)
 		}
 	}
@@ -521,17 +528,16 @@ func run(ctx context.Context) error {
 // which mangle typed text, and typed everywhere else. The text goes after a
 // "--" to both programs, so a dictation that opens with a dash is text rather
 // than an option.
-func typeText(ctx context.Context, swayClient sway.Client, text string) error {
-	tree, err := swayClient.GetTree(ctx)
+func typeText(ctx context.Context, focusedWindow func(context.Context) (windowInfo, error), text string) error {
+	window, err := focusedWindow(ctx)
 	if err != nil {
-		return serr.Wrap(err)
+		return err
 	}
-	focusedNode := tree.FocusedNode()
-	if focusedNode != nil && strings.Contains(focusedNode.Name, "WhatsApp") {
+	if strings.Contains(window.Title, "WhatsApp") {
 		text = casualText(text)
 	}
 
-	if !pasteMode(focusedNode) {
+	if !pasteMode(window.Class) {
 		if err := exec.Command("wtype", "--", text).Run(); err != nil {
 			return serr.Errorf("wtype: %w", err)
 		}
@@ -551,20 +557,44 @@ func typeText(ctx context.Context, swayClient sway.Client, text string) error {
 	return nil
 }
 
-// pasteMode reports whether the focused node is a browser, which gets the
-// text pasted. Nothing focused, an empty workspace and an XWayland window all
-// have no app id, and are typed into.
-func pasteMode(n *sway.Node) bool {
-	if n == nil || n.AppID == nil {
-		return false
+type windowInfo struct {
+	Class string `json:"class"`
+	Title string `json:"title"`
+}
+
+func swayFocusedWindow(ctx context.Context, client sway.Client) (windowInfo, error) {
+	tree, err := client.GetTree(ctx)
+	if err != nil {
+		return windowInfo{}, serr.Wrap(err)
 	}
-	appID := *n.AppID
-	if !strings.HasPrefix(appID, "firefox") &&
-		!strings.HasPrefix(appID, "chromium") &&
-		!strings.HasPrefix(appID, "brave") {
-		return false
+	node := tree.FocusedNode()
+	if node == nil {
+		return windowInfo{}, nil
 	}
-	return true
+	window := windowInfo{Title: node.Name}
+	if node.AppID != nil {
+		window.Class = *node.AppID
+	}
+	return window, nil
+}
+
+func hyprlandFocusedWindow(ctx context.Context) (windowInfo, error) {
+	out, err := exec.CommandContext(ctx, "hyprctl", "-j", "activewindow").Output()
+	if err != nil {
+		return windowInfo{}, serr.Errorf("hyprctl activewindow: %w", err)
+	}
+	var window windowInfo
+	if err := json.Unmarshal(out, &window); err != nil {
+		return windowInfo{}, serr.Errorf("decode hyprctl activewindow: %w", err)
+	}
+	return window, nil
+}
+
+// pasteMode reports whether the focused window is a browser that needs paste.
+func pasteMode(class string) bool {
+	return strings.HasPrefix(class, "firefox") ||
+		strings.HasPrefix(class, "chromium") ||
+		strings.HasPrefix(class, "brave")
 }
 
 func loadReplacer(path string) (*strings.Replacer, error) {

@@ -48,6 +48,12 @@ That sets up mod+grave as your toggle and mod+shift+grave as command mode.
 Pressing command mode again while it is listening does nothing; it ends on its
 own once you stop speaking.
 
+## Hyprland Setup
+
+Start Whispy from your Hyprland session so it can use `hyprctl` to find the
+focused window. Bind `pkill -USR2 whispy` to toggle dictation and
+`pkill -USR1 whispy` to start command mode.
+
 ## Notes
 
 - `-device` picks the OpenVINO device for the encoder, decoder and joint
