@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/daaku/whispy/audio"
+	"github.com/joshuarubin/go-sway"
 )
 
 func TestEventOf(t *testing.T) {
@@ -201,48 +202,74 @@ func TestKeepAudio(t *testing.T) {
 	}
 }
 
+// TestPasteMode checks the browsers get the text pasted, and that a focused
+// node without an app id is typed into rather than taking the daemon down: an
+// empty workspace is the focused node when it holds no window, and XWayland
+// windows have no app id at all.
 func TestPasteMode(t *testing.T) {
+	id := func(s string) *string { return &s }
 	cases := []struct {
-		class string
-		want  bool
+		name string
+		node *sway.Node
+		want bool
 	}{
-		{"", false},
-		{"foot", false},
-		{"firefox", true},
-		{"chromium-browser", true},
-		{"brave-browser", true},
+		{"nothing focused", nil, false},
+		{"empty workspace", &sway.Node{Type: sway.NodeWorkspace, Focused: true}, false},
+		{"xwayland window", &sway.Node{Type: sway.NodeCon, Name: "xterm"}, false},
+		{"terminal", &sway.Node{AppID: id("foot")}, false},
+		{"firefox", &sway.Node{AppID: id("firefox")}, true},
+		{"chromium", &sway.Node{AppID: id("chromium-browser")}, true},
+		{"brave", &sway.Node{AppID: id("brave-browser")}, true},
 	}
 	for _, c := range cases {
-		if got := pasteMode(c.class); got != c.want {
-			t.Errorf("pasteMode(%q) = %v, want %v", c.class, got, c.want)
-		}
+		t.Run(c.name, func(t *testing.T) {
+			if got := pasteMode(swayWindow(c.node).Class); got != c.want {
+				t.Errorf("pasteMode = %v, want %v", got, c.want)
+			}
+		})
 	}
 }
 
-func TestHyprlandFocusedWindow(t *testing.T) {
+// TestHyprlandFocus runs hyprlandFocus against a stand in hyprctl that prints
+// what the case gives it, and fails on any other arguments.
+func TestHyprlandFocus(t *testing.T) {
 	dir := t.TempDir()
-	cmd := filepath.Join(dir, "hyprctl")
-	if err := os.WriteFile(cmd, []byte("#!/bin/sh\n[ \"$*\" = '-j activewindow' ] || exit 1\nprintf '%s' \"$TEST_HYPRCTL_OUTPUT\"\n"), 0700); err != nil {
+	script := "#!/bin/sh\n[ \"$*\" = '-j activewindow' ] || exit 1\nprintf '%s' \"$TEST_HYPRCTL_OUTPUT\"\n"
+	if err := os.WriteFile(filepath.Join(dir, "hyprctl"), []byte(script), 0700); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir)
 	cases := []struct {
 		name    string
 		output  string
-		want    windowInfo
+		want    window
 		wantErr bool
 	}{
-		{"browser", `{"class":"firefox","title":"WhatsApp"}`, windowInfo{Class: "firefox", Title: "WhatsApp"}, false},
-		{"nothing focused", `{}`, windowInfo{}, false},
-		{"invalid JSON", `{"class":`, windowInfo{}, true},
+		{"browser", `{"class":"firefox","title":"WhatsApp","pid":42}`, window{Class: "firefox", Title: "WhatsApp"}, false},
+		{"nothing focused", `{}`, window{}, false},
+		{"invalid JSON", `{"class":`, window{}, true},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			t.Setenv("TEST_HYPRCTL_OUTPUT", c.output)
-			got, err := hyprlandFocusedWindow(context.Background())
+			got, err := hyprlandFocus(context.Background())
 			if got != c.want || (err != nil) != c.wantErr {
-				t.Errorf("hyprlandFocusedWindow() = (%+v, %v), want (%+v, error: %v)", got, err, c.want, c.wantErr)
+				t.Errorf("hyprlandFocus = (%+v, %v), want (%+v, error %v)", got, err, c.want, c.wantErr)
 			}
 		})
+	}
+}
+
+// TestNewFocusHyprland checks a Hyprland session is answered by hyprctl
+// without dialing sway, and that a sway session inside it still gets sway.
+func TestNewFocusHyprland(t *testing.T) {
+	t.Setenv("HYPRLAND_INSTANCE_SIGNATURE", "test")
+	t.Setenv("SWAYSOCK", "")
+	if _, err := newFocus(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SWAYSOCK", filepath.Join(t.TempDir(), "missing.sock"))
+	if _, err := newFocus(context.Background()); err == nil {
+		t.Error("newFocus with SWAYSOCK set did not try sway")
 	}
 }

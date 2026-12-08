@@ -50,9 +50,16 @@ own once you stop speaking.
 
 ## Hyprland Setup
 
-Start Whispy from your Hyprland session so it can use `hyprctl` to find the
-focused window. Bind `pkill -USR2 whispy` to toggle dictation and
-`pkill -USR1 whispy` to start command mode.
+Whispy finds the focused window with `hyprctl`, so start it from your Hyprland
+config where the session's environment is set:
+
+```
+exec-once = whispy
+bind = $mainMod, grave, exec, pkill -USR2 whispy
+bind = $mainMod SHIFT, grave, exec, pkill -USR1 whispy
+```
+
+The keys do the same as in the sway setup above.
 
 ## Notes
 
@@ -129,7 +136,7 @@ focused window. Bind `pkill -USR2 whispy` to toggle dictation and
   GOEXPERIMENT=simd go test -run '^$' -bench BenchmarkSpeechProb -benchtime 3s ./silero/
   ```
 - `-transcribe FILE` transcribes a 16 kHz mono WAV (or the AU written by
-  `-keep-audio`) and exits, without needing a VAD model or a sway session:
+  `-keep-audio`) and exits, without needing a VAD model or a compositor:
 
   ```
   whispy -transcribe parakeet/testdata/jfk.wav -print-time -device CPU

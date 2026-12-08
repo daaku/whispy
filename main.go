@@ -260,7 +260,7 @@ func run(ctx context.Context) error {
 	}
 	defer parakeetModel.Close()
 
-	// Transcribing a file needs no VAD and no sway session, which makes it
+	// Transcribing a file needs no VAD and no compositor, which makes it
 	// the way to compare devices or check a model installation.
 	if *transcribePath != "" {
 		return transcribeFile(parakeetModel, replacers, *transcribePath, *printTime)
@@ -290,15 +290,9 @@ func run(ctx context.Context) error {
 	sigs := make(chan os.Signal, 10)
 	signal.Notify(sigs, syscall.SIGUSR1, syscall.SIGUSR2)
 
-	focusedWindow := hyprlandFocusedWindow
-	if os.Getenv("HYPRLAND_INSTANCE_SIGNATURE") == "" || os.Getenv("SWAYSOCK") != "" {
-		swayClient, err := sway.New(ctx)
-		if err != nil {
-			return serr.Wrap(err)
-		}
-		focusedWindow = func(ctx context.Context) (windowInfo, error) {
-			return swayFocusedWindow(ctx, swayClient)
-		}
+	focus, err := newFocus(ctx)
+	if err != nil {
+		return err
 	}
 
 	keptAudio := ""
@@ -518,7 +512,7 @@ func run(ctx context.Context) error {
 			if *printText && action.Program != "" {
 				println(action.String())
 			}
-		} else if err := typeText(ctx, focusedWindow, text); err != nil {
+		} else if err := typeText(ctx, focus, text); err != nil {
 			fmt.Fprintf(os.Stderr, "whispy: %v\n", err)
 		}
 	}
@@ -528,16 +522,16 @@ func run(ctx context.Context) error {
 // which mangle typed text, and typed everywhere else. The text goes after a
 // "--" to both programs, so a dictation that opens with a dash is text rather
 // than an option.
-func typeText(ctx context.Context, focusedWindow func(context.Context) (windowInfo, error), text string) error {
-	window, err := focusedWindow(ctx)
+func typeText(ctx context.Context, focus focusFunc, text string) error {
+	w, err := focus(ctx)
 	if err != nil {
 		return err
 	}
-	if strings.Contains(window.Title, "WhatsApp") {
+	if strings.Contains(w.Title, "WhatsApp") {
 		text = casualText(text)
 	}
 
-	if !pasteMode(window.Class) {
+	if !pasteMode(w.Class) {
 		if err := exec.Command("wtype", "--", text).Run(); err != nil {
 			return serr.Errorf("wtype: %w", err)
 		}
@@ -557,44 +551,75 @@ func typeText(ctx context.Context, focusedWindow func(context.Context) (windowIn
 	return nil
 }
 
-type windowInfo struct {
-	Class string `json:"class"`
-	Title string `json:"title"`
+// window is what typing a dictation needs to know about the focused window:
+// the app id (sway) or class (Hyprland) picks paste over typing, and the title
+// picks the casual text for WhatsApp. Nothing focused is the zero window.
+type window struct {
+	Class string
+	Title string
 }
 
-func swayFocusedWindow(ctx context.Context, client sway.Client) (windowInfo, error) {
-	tree, err := client.GetTree(ctx)
+// focusFunc asks the compositor for the focused window, once per dictation.
+type focusFunc func(context.Context) (window, error)
+
+// newFocus picks the compositor whispy runs under. Hyprland sets
+// HYPRLAND_INSTANCE_SIGNATURE in its session; a sway session wins when
+// SWAYSOCK is set too, which is the case for sway nested in Hyprland.
+func newFocus(ctx context.Context) (focusFunc, error) {
+	if os.Getenv("HYPRLAND_INSTANCE_SIGNATURE") != "" && os.Getenv("SWAYSOCK") == "" {
+		return hyprlandFocus, nil
+	}
+	client, err := sway.New(ctx)
 	if err != nil {
-		return windowInfo{}, serr.Wrap(err)
+		return nil, serr.Wrap(err)
 	}
-	node := tree.FocusedNode()
-	if node == nil {
-		return windowInfo{}, nil
-	}
-	window := windowInfo{Title: node.Name}
-	if node.AppID != nil {
-		window.Class = *node.AppID
-	}
-	return window, nil
+	return func(ctx context.Context) (window, error) {
+		tree, err := client.GetTree(ctx)
+		if err != nil {
+			return window{}, serr.Wrap(err)
+		}
+		return swayWindow(tree.FocusedNode()), nil
+	}, nil
 }
 
-func hyprlandFocusedWindow(ctx context.Context) (windowInfo, error) {
+// swayWindow reads the focused node of the sway tree. Nothing focused, an
+// empty workspace and an XWayland window all have no app id, and come back
+// without a class.
+func swayWindow(n *sway.Node) window {
+	if n == nil {
+		return window{}
+	}
+	w := window{Title: n.Name}
+	if n.AppID != nil {
+		w.Class = *n.AppID
+	}
+	return w
+}
+
+// hyprlandFocus asks hyprctl for the active window. With nothing focused it
+// prints an empty object, which is the zero window. The JSON keys are matched
+// to the fields without regard to case, so class and title need no tags.
+func hyprlandFocus(ctx context.Context) (window, error) {
 	out, err := exec.CommandContext(ctx, "hyprctl", "-j", "activewindow").Output()
 	if err != nil {
-		return windowInfo{}, serr.Errorf("hyprctl activewindow: %w", err)
+		return window{}, serr.Errorf("hyprctl activewindow: %w", err)
 	}
-	var window windowInfo
-	if err := json.Unmarshal(out, &window); err != nil {
-		return windowInfo{}, serr.Errorf("decode hyprctl activewindow: %w", err)
+	var w window
+	if err := json.Unmarshal(out, &w); err != nil {
+		return window{}, serr.Errorf("hyprctl activewindow: %w", err)
 	}
-	return window, nil
+	return w, nil
 }
 
-// pasteMode reports whether the focused window is a browser that needs paste.
-func pasteMode(class string) bool {
-	return strings.HasPrefix(class, "firefox") ||
-		strings.HasPrefix(class, "chromium") ||
-		strings.HasPrefix(class, "brave")
+// pasteMode reports whether a window of this app id or class is a browser,
+// which gets the text pasted. A window without one is typed into.
+func pasteMode(appID string) bool {
+	if !strings.HasPrefix(appID, "firefox") &&
+		!strings.HasPrefix(appID, "chromium") &&
+		!strings.HasPrefix(appID, "brave") {
+		return false
+	}
+	return true
 }
 
 func loadReplacer(path string) (*strings.Replacer, error) {

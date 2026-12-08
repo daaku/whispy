@@ -7,7 +7,7 @@ window with `wtype` or `wl-copy`.
 ## Layout
 
 - `main.go`: the daemon. Signal driven capture loop, VAD for command mode,
-  text injection, replacements CSV.
+  text injection, the focused window from sway or Hyprland, replacements CSV.
 - `command/`: matches a transcript against command patterns and runs the
   action. A transcript that matches no pattern does nothing.
 - `parakeet/`: Parakeet TDT v2/v3 speech to text.
@@ -166,11 +166,16 @@ what an event does to it. It is a small function so it can be tested on its own
   on the machine could have put that file there first.
 - What a transcript asks for failing does not stop the daemon: a command
   whose program is missing or refuses (noctalia and snoozer are optional), or
-  `wtype`/`wl-copy`/the sway tree failing, is reported on stderr and the next
-  capture goes ahead. Only a failed transcription returns from `run`. The
+  `wtype`/`wl-copy`/the compositor query failing, is reported on stderr and
+  the next capture goes ahead. Only a failed transcription returns from `run`. The
   dictation goes to both programs after `--`, so text that opens with a dash
-  is not read as an option, and a focused node without an app id (an empty
-  workspace, an XWayland window) is typed into.
+  is not read as an option, and a focused window without an app id or class
+  (nothing focused, an empty sway workspace, an XWayland window on sway) is
+  typed into.
+- `newFocus` picks the compositor once at startup: Hyprland when
+  `HYPRLAND_INSTANCE_SIGNATURE` is set and `SWAYSOCK` is not, sway otherwise.
+  Both answer with the same `window`, an app id or class and a title, so the
+  paste rule and the WhatsApp rule are written once.
 - The samples are decoded in the byte order the AU header's magic gives
   (`audio.AUOrder`). pw-record wrote the little endian variant (`dns.`) up to
   PipeWire 1.6.9 and big endian (`.snd`) from 1.6.10; decoding big endian
@@ -395,7 +400,7 @@ is a new tag, then `go get github.com/daaku/openvino@<tag>` here.
   assert coverage (word counts, how often a sentence came back) and exact text is
   pinned by the tokenizer tests and the single window transcriptions.
 - `-transcribe FILE` transcribes one file and exits. It needs no VAD and no
-  sway session, so it is the way to check a model install or compare devices
+  compositor, so it is the way to check a model install or compare devices
   on identical audio (`-device CPU` versus `-device NPU`). It prints through
   `println`, which goes to **stderr**, so `whispy -transcribe x.wav > out.txt`
   leaves `out.txt` empty; the corpus test reads stderr for that reason.
